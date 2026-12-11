@@ -1,7 +1,8 @@
 //! Where ZapFast keeps its files.
 //!
 //! Configuration, session state, and caches use separate standard platform
-//! directories. Clearing a cache does not remove device keys.
+//! directories unless the Windows portable build is selected. Clearing a cache
+//! does not remove device keys.
 
 use std::path::{Path, PathBuf};
 
@@ -19,8 +20,15 @@ pub struct AppDirs {
 }
 
 impl AppDirs {
-    pub fn discover() -> Self {
-        match Self::of("zapfast") {
+    pub fn discover() -> std::io::Result<Self> {
+        if cfg!(all(windows, feature = "portable-data")) {
+            let executable = std::env::current_exe()?;
+            let parent = executable.parent().ok_or_else(|| {
+                std::io::Error::other("ZapFast's executable has no parent directory")
+            })?;
+            return Ok(Self::under(&parent.join("data")));
+        }
+        Ok(match Self::of("zapfast") {
             Some(dirs) => dirs,
             None => {
                 let fallback = std::env::current_dir().unwrap_or_default();
@@ -31,7 +39,7 @@ impl AppDirs {
                     runtime: fallback.join("zapfast-run"),
                 }
             }
-        }
+        })
     }
 
     /// Standard platform directories for the app.
@@ -52,6 +60,10 @@ impl AppDirs {
     /// Adopts earlier names, newest first, without replacing existing data.
     /// Call only after acquiring the instance guard, and never for demo runs.
     pub fn adopt_previous_names(&self) -> std::io::Result<()> {
+        // A portable profile is independent of earlier installed copies.
+        if cfg!(all(windows, feature = "portable-data")) {
+            return Ok(());
+        }
         for name in ["fastsapp", "fastwhatsapp"] {
             if let Some(old) = Self::of(name) {
                 self.adopt(&old)?;
@@ -437,6 +449,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    #[cfg(all(windows, feature = "portable-data"))]
+    #[test]
+    fn portable_profile_is_beside_the_executable() {
+        let executable = std::env::current_exe().unwrap();
+        let data = executable.parent().unwrap().join("data");
+        let dirs = AppDirs::discover().unwrap();
+        assert_eq!(dirs.config, data.join("config"));
+        assert_eq!(dirs.state, data.join("state"));
+        assert_eq!(dirs.cache, data.join("cache"));
+        assert_eq!(dirs.runtime, data.join("run"));
     }
 
     #[cfg(unix)]

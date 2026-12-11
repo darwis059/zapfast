@@ -1,0 +1,64 @@
+name: Windows Portable
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+      OPENSSL_SRC_PERL: C:/Strawberry/perl/bin/perl.exe
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        run: rustup target add x86_64-pc-windows-msvc
+
+      - name: Build ZapFast
+        run: cargo build --locked --release --features portable-data --target x86_64-pc-windows-msvc
+
+      - name: Test executable-relative profile lookup
+        run: cargo test --locked --release --lib --features portable-data --target x86_64-pc-windows-msvc paths::tests::portable_profile_is_beside_the_executable -- --exact
+
+      - name: Stage and validate portable files
+        run: |
+          $stage = New-Item -ItemType Directory -Path portable
+          Copy-Item target/x86_64-pc-windows-msvc/release/zapfast.exe, LICENSE, THIRD-PARTY-NOTICES.md -Destination $stage.FullName
+          $exe = Join-Path $stage.FullName 'zapfast.exe'
+          $bytes = [IO.File]::ReadAllBytes($exe)
+          $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+          if ([BitConverter]::ToUInt16($bytes, $pe + 4) -ne 0x8664) { throw 'Expected a Windows x64 executable' }
+          $process = Start-Process -FilePath $exe -ArgumentList '--version' -WorkingDirectory $env:RUNNER_TEMP -WindowStyle Hidden -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "zapfast.exe --version exited with $($process.ExitCode)" }
+
+          @"
+          Extract this ZIP to a writable folder and run zapfast.exe.
+          ZapFast creates data next to the executable for settings, sessions, and caches.
+          Windows Credential Manager holds the archive encryption key for your user and profile path.
+          Keep data at its original path when updating. Replace the executable with a newer fork build.
+          Source: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/tree/$env:GITHUB_SHA
+          "@ | Set-Content (Join-Path $stage.FullName 'README.txt') -Encoding utf8
+
+          Get-ChildItem -LiteralPath $stage.FullName -File | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          } | Set-Content (Join-Path $stage.FullName 'SHA256SUMS.txt') -Encoding ascii
+
+      - name: Upload portable ZIP
+        uses: actions/upload-artifact@v7
+        with:
+          name: ZapFast-windows-x64-portable
+          path: portable/
+          if-no-files-found: error

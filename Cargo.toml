@@ -380,6 +380,8 @@ name = "macos_menu"
 harness = false
 
 [features]
+# Keep the Windows portable profile beside the program.
+portable-data = []
 # Sample data, layout tests, and screenshots. Not used in release builds.
 demo = []
 

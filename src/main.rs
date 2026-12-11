@@ -210,7 +210,8 @@ fn run() -> eframe::Result<()> {
     // `--update-receipt` and `--update-error` off the command line.
     let launch = fastframe_update::intercept(&zapfast::updates::CONFIG);
     let cli = Cli::parse_from(&launch.arguments);
-    let discovered = paths::AppDirs::discover();
+    let discovered =
+        paths::AppDirs::discover().map_err(|error| eframe::Error::AppCreation(error.into()))?;
     // A control command only talks to the running copy: whatever the answer,
     // it never starts ZapFast and never stops a process itself.
     if let Some(command) = &cli.command {
@@ -359,7 +360,8 @@ fn run() -> eframe::Result<()> {
     {
         log::warn!("could not set the Dock icon: {error}");
     }
-    let demo_persistence = demo.then(|| dirs.state.join("window.ron"));
+    let persistence = (demo || cfg!(all(windows, feature = "portable-data")))
+        .then(|| dirs.state.join("window.ron"));
 
     #[allow(unused_mut)]
     let mut app = if demo {
@@ -451,7 +453,7 @@ fn run() -> eframe::Result<()> {
                 )
             });
             zapfast::backdrop::set_window_transparent(transparent);
-            let geometry = if demo_persistence.is_some() {
+            let geometry = if demo {
                 fastframe_shell::window::Geometry::default()
             } else {
                 lease.peek(|app: &app::App| app.settings.window_geometry())
@@ -485,7 +487,7 @@ fn run() -> eframe::Result<()> {
             drop(activation);
             eframe::run_native(
                 "ZapFast",
-                native_options(demo_persistence.clone(), geometry, transparent),
+                native_options(demo, persistence.clone(), geometry, transparent),
                 Box::new(move |cc| {
                     let mut app = lease.take(&cc.egui_ctx);
                     app.attach(&cc.egui_ctx);
@@ -596,13 +598,15 @@ fn startup_failure_dialog(error: &eframe::Error) {
     };
     use windows::core::PCWSTR;
 
-    let dirs = paths::AppDirs::discover();
-    let text = startup_failure_text(
-        startup_failure_locale(&dirs.settings_file()),
-        is_graphics_failure(error),
-        &error.to_string(),
-        &dirs.log_file(),
-    );
+    let text = match paths::AppDirs::discover() {
+        Ok(dirs) => startup_failure_text(
+            startup_failure_locale(&dirs.settings_file()),
+            is_graphics_failure(error),
+            &error.to_string(),
+            &dirs.log_file(),
+        ),
+        Err(_) => error.to_string(),
+    };
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let (text, caption) = (wide(&text), wide("ZapFast"));
     // SAFETY: both strings are NUL-terminated and outlive the call.
@@ -653,12 +657,12 @@ fn tour_script(name: &str) -> zapfast::demo::tour::Script {
 }
 
 fn native_options(
-    demo_persistence: Option<std::path::PathBuf>,
+    demo: bool,
+    persistence: Option<std::path::PathBuf>,
     geometry: fastframe_shell::window::Geometry,
     transparent: bool,
 ) -> eframe::NativeOptions {
     let default_size = demo_size_arg().unwrap_or([1180.0, 780.0]);
-    let demo = demo_persistence.is_some();
     let viewport = egui::ViewportBuilder::default()
         .with_title(if demo { "ZapFast Demo" } else { "ZapFast" })
         .with_app_id(if demo {
@@ -692,7 +696,7 @@ fn native_options(
         .with_decorations(!fastframe_titlebar::enabled());
     eframe::NativeOptions {
         viewport,
-        persistence_path: demo_persistence,
+        persistence_path: persistence,
         // The settings remember the window (fastframe_shell::window::Geometry),
         // in logical pixels. eframe's own copy is in points at the zoom of the
         // time, and opened smaller at every launch with the interface zoomed,

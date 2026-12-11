@@ -874,8 +874,9 @@ mod tests {
     #[test]
     #[ignore = "shows a real notification"]
     fn shows_one_on_this_desktop() {
-        let picture = std::fs::read_dir(crate::paths::AppDirs::discover().avatar_cache_dir())
+        let picture = crate::paths::AppDirs::discover()
             .ok()
+            .and_then(|dirs| std::fs::read_dir(dirs.avatar_cache_dir()).ok())
             .and_then(|entries| entries.flatten().map(|entry| entry.path()).next());
         let mut notifications = Notifications::default();
         notifications.show(
