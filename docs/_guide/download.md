@@ -85,6 +85,11 @@ To run {{ app }} without installing it, extract a ZIP and open
 - [Windows ZIP (most PCs)]({{ base }}/{{ name }}-v{{ v }}-x86_64-pc-windows-msvc.zip)
 - [Windows ZIP (ARM PCs)]({{ base }}/{{ name }}-v{{ v }}-aarch64-pc-windows-msvc.zip)
 
+The fork’s Windows x64 portable build stores settings, sessions, and caches
+under `data` beside the executable. Extract it to a writable directory.
+Windows Credential Manager holds the archive encryption key for that user and
+profile path. Keep the folder at its original path when updating the executable.
+
 ### Debian and Ubuntu
 
 - [DEB package (Intel and AMD, 64-bit)]({{ base }}/{{ name }}_{{ v }}_amd64.deb)
