@@ -12314,7 +12314,7 @@ fn attachment(
                 {
                     paint_texture(
                         ui,
-                        fit_within(texture.size_vec2(), disc),
+                        fit_within(texture.resolution_vec2(), disc),
                         texture.id(),
                         Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0)),
                         2.0,

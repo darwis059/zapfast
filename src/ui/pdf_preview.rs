@@ -344,7 +344,7 @@ impl Preview {
     }
 }
 
-#[cfg(all(test, feature = "demo"))]
+#[cfg(test)]
 impl Preview {
     pub(crate) fn rendered_pages(&self) -> Vec<(usize, usize)> {
         self.session
@@ -611,7 +611,7 @@ pub(crate) fn thumbnail(ui: &Ui, chat: &str, message: &str, path: &Path) -> Opti
     None
 }
 
-#[cfg(all(test, feature = "demo"))]
+#[cfg(test)]
 pub(crate) fn has_thumbnail(ctx: &egui::Context, path: &Path) -> bool {
     let cache = ctx
         .data(|data| data.get_temp::<Arc<Mutex<Thumbnails>>>(egui::Id::unique("pdf-thumbnails")));
