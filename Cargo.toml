@@ -50,6 +50,7 @@ eframe = { version = "0.38.0", default-features = false, features = ["accesskit"
 # is drawn. eframe's `system_fonts` and epaint's `color_fonts` stay off, so
 # egui never draws a colour emoji of its own under fastframe-emoji's.
 egui = { version = "0.38.0", features = ["monochrome_emoji_fonts"] }
+hayro = { version = "0.10", default-features = false }
 egui_extras = { version = "0.38.0", features = ["file", "image", "svg", "webp", "gif"] }
 # Reads the colour emoji font's bitmaps for the demo tour's GIF fixtures. Keep
 # skrifa aligned with epaint to avoid compiling two versions.
@@ -389,7 +390,8 @@ demo = []
 lto = "thin"
 codegen-units = 1
 strip = true
-panic = "abort"
+# A PDF parser or rasterizer panic must stay within the preview worker.
+panic = "unwind"
 
 # Full debuginfo tripled link time and test-build time; CARGO_PROFILE_DEV_DEBUG=true restores it.
 [profile.dev]

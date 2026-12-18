@@ -389,6 +389,13 @@ A document shows its name on up to two lines, so files whose long names start
 alike can be told apart. A name longer than that is cut at the end of the
 second line; point at the document to see it whole.
 
+Downloaded PDF cards show the first page. Click the card to preview the PDF in
+the chat pane and scroll through its pages. Use **Back** or Escape to return
+to your messages. Double-click a downloaded PDF or use **Open file** to open
+it in your system viewer. The preview handles PDFs up to 40 MiB and shows the
+first 60 pages. **Open file** and **Save as…** are available for downloaded PDFs
+even when the preview cannot display them.
+
 Incoming attachments up to 64 MiB download when they enter view if automatic
 downloads are on, or on click. Visible stickers download automatically even
 when that setting is off. Larger attachments never download on their own:

@@ -747,6 +747,8 @@ pub struct App {
     pauses_media: bool,
     /// Image currently shown in the native preview.
     pub image_preview: Option<PreviewState>,
+    pub(crate) pdf_preview: Option<crate::ui::pdf_preview::Preview>,
+    pending_pdf_preview: Option<(AccountId, ChatId, String, f64)>,
     /// The motion photo whose clip plays over it: its chat and message.
     pub motion_playing: Option<(ChatId, String)>,
     /// Sticker currently shown large.
@@ -1790,6 +1792,8 @@ impl App {
             media_hold: None,
             pauses_media: false,
             image_preview: None,
+            pdf_preview: None,
+            pending_pdf_preview: None,
             motion_playing: None,
             sticker_view: None,
             viewer_media: Vec::new(),
@@ -2130,6 +2134,8 @@ impl App {
 
     /// Drops App-owned pointers into the previous account's chats and media.
     fn clear_account_ui(&mut self) {
+        self.pdf_preview = None;
+        self.pending_pdf_preview = None;
         self.invalidate_composer_undo();
         self.gif_request = self.gif_request.wrapping_add(1);
         self.gif_query.clear();
@@ -8138,6 +8144,68 @@ impl App {
         self.record_location();
     }
 
+    fn update_pdf_preview(&mut self, ctx: &egui::Context) {
+        if self.pdf_preview.is_none() && self.pending_pdf_preview.is_none() {
+            return;
+        }
+        let account = self.account().id.clone();
+        let open_chat = self.open_chat.clone();
+        let can_preview = !self.app_lock.is_locked() && self.chat_view();
+        let valid = |owner: &AccountId, chat: &ChatId| {
+            can_preview && owner == &account && open_chat.as_ref() == Some(chat)
+        };
+        if self
+            .pdf_preview
+            .as_ref()
+            .is_some_and(|preview| !valid(&preview.account, &preview.chat))
+        {
+            self.pdf_preview = None;
+        }
+        let Some((owner, chat, message, deadline)) = self.pending_pdf_preview.take() else {
+            return;
+        };
+        if !valid(&owner, &chat) {
+            return;
+        }
+        let remaining = deadline - ctx.input(|input| input.time);
+        if remaining > 0.0 {
+            self.pending_pdf_preview = Some((owner, chat, message, deadline));
+            ctx.request_repaint_after(Duration::from_secs_f64(remaining));
+            return;
+        }
+        let Some(Content::Document {
+            media, file_name, ..
+        }) = self
+            .conversations
+            .get(&chat)
+            .and_then(|conversation| conversation.message(&message))
+            .map(|row| &row.content)
+        else {
+            return;
+        };
+        if !crate::ui::pdf_preview::is_pdf(file_name, media) {
+            return;
+        }
+        let download = media.path.is_none()
+            && media.size <= crate::ui::pdf_preview::MAX_BYTES
+            && !matches!(media.state, MediaState::Downloading);
+        if download {
+            self.apply(
+                Action::Download {
+                    manual: true,
+                    card: None,
+                    chat: chat.clone(),
+                    message: message.clone(),
+                },
+                ctx,
+            );
+        }
+        self.pdf_preview = Some(crate::ui::pdf_preview::Preview::new(
+            owner, chat, message, ctx,
+        ));
+        ctx.request_repaint();
+    }
+
     /// Applies one model action after drawing the views, respecting the app lock and account state.
     fn apply(&mut self, action: Action, ctx: &egui::Context) {
         self.all_unread_stale = true;
@@ -8513,6 +8581,8 @@ impl App {
                 }
             }
             Action::OpenMessage { chat, message } => {
+                self.pdf_preview = None;
+                self.pending_pdf_preview = None;
                 // A stored cross-chat quote may outlive its locally deleted source.
                 if self.chat(&chat).is_none() {
                     return;
@@ -8746,6 +8816,46 @@ impl App {
                     chat,
                     message,
                 });
+            }
+            Action::PreviewPdf {
+                chat,
+                message,
+                double_click,
+            } => {
+                let account = self.account().id.clone();
+                let same_click =
+                    self.pending_pdf_preview
+                        .as_ref()
+                        .is_some_and(|(owner, parent, id, _)| {
+                            owner == &account && parent == &chat && id == &message
+                        });
+                if double_click && same_click {
+                    self.pending_pdf_preview = None;
+                    if let Some(path) = self
+                        .media_of(&chat, &message)
+                        .and_then(|media| media.path.clone())
+                    {
+                        self.actions.push(Action::OpenFile(path));
+                    } else {
+                        self.actions.push(Action::Download {
+                            manual: true,
+                            card: None,
+                            chat,
+                            message,
+                        });
+                    }
+                } else {
+                    let delay = ctx.options(|options| options.input_options.max_double_click_delay);
+                    let deadline = ctx.input(|input| input.time) + delay;
+                    self.pending_pdf_preview = Some((account, chat, message, deadline));
+                    ctx.request_repaint_after(Duration::from_secs_f64(delay));
+                }
+            }
+            Action::ClosePdfPreview => {
+                self.pending_pdf_preview = None;
+                if self.pdf_preview.take().is_some() {
+                    self.refocus_composer(ctx);
+                }
             }
             Action::UnreadableMedia {
                 chat,
@@ -11769,6 +11879,8 @@ impl App {
             return;
         }
         self.app_lock.lock();
+        self.pdf_preview = None;
+        self.pending_pdf_preview = None;
         // Nothing private stays readable in the tree behind the lock screen.
         self.announcer.forget_private();
         self.window_focused = false;
@@ -12750,6 +12862,7 @@ impl App {
         self.refresh_all_unread();
         crate::ui::show(self, ui);
         self.apply_actions(ctx);
+        self.update_pdf_preview(ctx);
         // After the view and its actions, so a change this frame starts the
         // pause from now. Nobody types behind the lock screen.
         if !locked && let Some(wait) = self.watch_link_preview(ctx.input(|input| input.time)) {
@@ -20509,6 +20622,53 @@ mod tests {
         app.apply(Action::SetCustomTitlebar(false), &ctx);
         assert!(!app.settings.custom_titlebar);
         assert!(!app.reopen);
+    }
+
+    #[test]
+    fn pdf_double_click_cancels_the_pending_preview_and_uses_open_file() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let chat = "fixture@s.whatsapp.net".to_owned();
+        let path = PathBuf::from("fixture.pdf");
+        let mut row = message(&chat, "pdf", 1);
+        row.content = Content::Document {
+            media: crate::model::Media {
+                mime: "application/pdf".into(),
+                size: 100,
+                width: None,
+                height: None,
+                album: None,
+                path: Some(path.clone()),
+                state: MediaState::Idle,
+            },
+            file_name: "fixture.pdf".into(),
+            caption: None,
+            pages: None,
+        };
+        app.open_chat = Some(chat.clone());
+        app.conversations
+            .entry(chat.clone())
+            .or_default()
+            .messages
+            .push(row);
+        for double_click in [false, true] {
+            app.apply(
+                Action::PreviewPdf {
+                    chat: chat.clone(),
+                    message: "pdf".into(),
+                    double_click,
+                },
+                &ctx,
+            );
+        }
+        assert!(app.pending_pdf_preview.is_none());
+        app.update_pdf_preview(&ctx);
+        assert!(app.pdf_preview.is_none());
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::OpenFile(file) if file == &path))
+        );
     }
 
     /// #662: a file that is gone is not a safety question, and its folder

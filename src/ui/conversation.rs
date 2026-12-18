@@ -61,6 +61,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         empty(app, ui);
         return;
     };
+    if app
+        .pdf_preview
+        .as_ref()
+        .is_some_and(|preview| preview.account == app.account().id && preview.chat == chat.id)
+    {
+        header(app, ui, &chat);
+        super::banner(app, ui);
+        super::voice_bar::show(app, ui);
+        super::pdf_preview::show(app, ui);
+        return;
+    }
     if reviewing_attachments(app, &chat) {
         ui.painter()
             .rect_filled(ui.available_rect_before_wrap(), 0.0, app.palette.surface);
@@ -12266,6 +12277,8 @@ fn attachment(
     actions: &mut Vec<Action>,
 ) {
     let palette = view.palette;
+    let pdf = matches!(message.content, Content::Document { .. })
+        && super::pdf_preview::is_pdf(title, media);
     // Include margins in the settled row width.
     let card = (width - 20.0).max(0.0);
     // The name takes a second line before it is cut, so files whose long
@@ -12291,6 +12304,23 @@ fn attachment(
 
             let disc = |ui: &mut egui::Ui| {
                 let (disc, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
+                if pdf
+                    && media.size <= super::pdf_preview::MAX_BYTES
+                    && ui.is_rect_visible(disc)
+                    && !ui.is_sizing_pass()
+                    && let Some(path) = &media.path
+                    && let Some(texture) =
+                        super::pdf_preview::thumbnail(ui, &view.chat.id, &message.id, path)
+                {
+                    paint_texture(
+                        ui,
+                        fit_within(texture.size_vec2(), disc),
+                        texture.id(),
+                        Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0)),
+                        2.0,
+                    );
+                    return;
+                }
                 ui.painter().circle_filled(
                     disc.center(),
                     18.0,
@@ -12355,9 +12385,43 @@ fn attachment(
             response.rect,
         );
     });
+    let mut click_rect = response.rect;
+    if pdf {
+        click_rect.max.x = (click_rect.right() - 34.0).max(click_rect.left());
+        let action_rect = response.rect.with_min_x(click_rect.right());
+        let action = ui.interact(
+            action_rect,
+            ui.scope_id().with(("pdf-file-action", &message.id)),
+            Sense::click(),
+        );
+        let label = if media.path.is_some() {
+            "Open file"
+        } else {
+            "Download"
+        };
+        let label = crate::i18n::gettext(view.locale, label);
+        action.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+        if action
+            .on_hover_text(label)
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            actions.push(Action::ClosePdfPreview);
+            if let Some(path) = &media.path {
+                actions.push(Action::OpenFile(path.clone()));
+            } else if !auto && !matches!(media.state, MediaState::Downloading) {
+                actions.push(Action::Download {
+                    manual: true,
+                    card: None,
+                    chat: view.chat.id.clone(),
+                    message: message.id.clone(),
+                });
+            }
+        }
+    }
     let response = ui
         .interact(
-            response.rect,
+            click_rect,
             ui.scope_id().with(("attachment", &message.id)),
             Sense::click(),
         )
@@ -12367,7 +12431,15 @@ fn attachment(
     } else {
         response
     };
-    if response.clicked() && !auto {
+    if pdf {
+        if response.clicked() {
+            actions.push(Action::PreviewPdf {
+                chat: view.chat.id.clone(),
+                message: message.id.clone(),
+                double_click: response.double_clicked(),
+            });
+        }
+    } else if response.clicked() && !auto {
         match &media.path {
             Some(path) => actions.push(Action::OpenFile(path.clone())),
             None if !matches!(media.state, MediaState::Downloading) => {
@@ -12932,7 +13004,7 @@ fn selection_bar(app: &mut App, ui: &mut egui::Ui, chat: &str, selected: &[Strin
 /// documents, the cached file's name otherwise. Path separators are dropped so
 /// a crafted name cannot point the dialog somewhere else, and invisible
 /// controls so it cannot disguise its extension.
-fn attachment_name(content: &Content, path: &Path) -> String {
+pub(super) fn attachment_name(content: &Content, path: &Path) -> String {
     let name = match content {
         Content::Document { file_name, .. } if !file_name.trim().is_empty() => file_name.clone(),
         _ => path
