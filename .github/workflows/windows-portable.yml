@@ -32,6 +32,9 @@ jobs:
       - name: Test executable-relative profile lookup
         run: cargo test --locked --release --lib --features portable-data --target x86_64-pc-windows-msvc paths::tests::portable_profile_is_beside_the_executable -- --exact
 
+      - name: Test inline PDF rendering
+        run: cargo test --locked --release --lib --features portable-data --target x86_64-pc-windows-msvc ui::pdf_preview::tests
+
       - name: Stage and validate portable files
         run: |
           $stage = New-Item -ItemType Directory -Path portable

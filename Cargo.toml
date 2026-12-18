@@ -50,7 +50,6 @@ eframe = { version = "0.38.0", default-features = false, features = ["accesskit"
 # is drawn. eframe's `system_fonts` and epaint's `color_fonts` stay off, so
 # egui never draws a colour emoji of its own under fastframe-emoji's.
 egui = { version = "0.38.0", features = ["monochrome_emoji_fonts"] }
-hayro = { version = "0.10", default-features = false }
 egui_extras = { version = "0.38.0", features = ["file", "image", "svg", "webp", "gif"] }
 # Reads the colour emoji font's bitmaps for the demo tour's GIF fixtures. Keep
 # skrifa aligned with epaint to avoid compiling two versions.
@@ -348,6 +347,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # The camera for video calls, through AVFoundation.
 nokhwa = { version = "0.10.11", default-features = false, features = ["input-avfoundation"] }
 
+[target.'cfg(not(windows))'.dependencies]
+hayro = { version = "0.10", default-features = false }
+
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = { version = "1.1", default-features = false }
 # Locale and keyboard layout calls, and the taskbar's light or dark style.
@@ -358,7 +360,7 @@ raw-window-handle = "0.6"
 nokhwa = { version = "0.10.11", default-features = false, features = ["input-msmf"] }
 # Pauses other apps' media through the system media transport controls while
 # recording or playing voice messages. The same version cpal already uses.
-windows = { version = "0.62", features = ["Media_Control", "Foundation_Collections", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_Com", "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Media_Control", "Data_Pdf", "Foundation_Collections", "Graphics_Imaging", "Storage_Streams", "Win32_System_WinRT", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_System_Com", "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging"] }
 
 # The icon and version information Windows shows for the executable.
 [target.'cfg(windows)'.build-dependencies]

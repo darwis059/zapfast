@@ -9,13 +9,18 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use egui::{Align2, ColorImage, TextureHandle, TextureOptions, Ui, vec2};
-use hayro::hayro_interpret::InterpreterSettings;
-use hayro::hayro_syntax::{LoadPdfError, Pdf};
-use hayro::vello_cpu::color::palette::css::WHITE;
-use hayro::{PixmapSettings, RenderCache, RenderSettings};
 
 use crate::app::App;
 use crate::model::{AccountId, Action, ChatId, Media, MediaState};
+
+#[cfg(not(windows))]
+#[path = "pdf_preview/hayro.rs"]
+mod renderer;
+#[cfg(windows)]
+#[path = "pdf_preview/winrt.rs"]
+mod renderer;
+
+use renderer::{Pdf, pages};
 
 pub(crate) const MAX_BYTES: u64 = 40 * 1024 * 1024;
 const MAX_PAGES: usize = 60;
@@ -70,10 +75,7 @@ fn open_pdf(path: &Path) -> Result<Pdf, Error> {
     if !bytes.windows(5).take(1024).any(|header| header == b"%PDF-") {
         return Err(Error::Invalid);
     }
-    Pdf::new(bytes).map_err(|error| match error {
-        LoadPdfError::Invalid => Error::Invalid,
-        LoadPdfError::Decryption(_) => Error::Protected,
-    })
+    renderer::load(bytes)
 }
 
 fn protect<T>(failure: Error, work: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
@@ -94,38 +96,7 @@ fn page_scale(w: f32, h: f32, width: usize, limit: usize) -> Result<f32, Error> 
 }
 
 fn render_page(pdf: &Pdf, index: usize, width: usize, limit: usize) -> Result<ColorImage, Error> {
-    protect(Error::Render, || {
-        let page = pdf.pages().get(index).ok_or(Error::Render)?;
-        let (w, h) = page.render_dimensions();
-        let scale = page_scale(w, h, width, limit)?;
-        // Give extremely narrow pages at least one pixel on their short side.
-        let settings = PixmapSettings {
-            x_scale: scale.max(1.0 / w),
-            y_scale: scale.max(1.0 / h),
-            bg_color: WHITE,
-        };
-        let interpreter = InterpreterSettings {
-            font_resolver: Arc::new(|_| Some((Arc::new(fastframe_fonts::INTER), 0))),
-            ..Default::default()
-        };
-        let pixels = hayro::render(
-            page,
-            &RenderCache::new(),
-            &interpreter,
-            &RenderSettings::default(),
-            &settings,
-        );
-        let size = [usize::from(pixels.width()), usize::from(pixels.height())];
-        let rgba = pixels.data_as_u8_slice();
-        if size.contains(&0)
-            || size[0].max(size[1]) > limit
-            || size[0] * size[1] > MAX_PIXELS as usize
-            || rgba.len() != size[0] * size[1] * 4
-        {
-            return Err(Error::Render);
-        }
-        Ok(ColorImage::from_rgba_premultiplied(size, rgba))
-    })
+    protect(Error::Render, || renderer::render(pdf, index, width, limit))
 }
 
 struct Pages {
@@ -133,23 +104,9 @@ struct Pages {
     aspect: Vec<Option<f32>>,
 }
 
-fn pages(pdf: &Pdf) -> Result<Pages, Error> {
-    let total = pdf.pages().len();
-    if total == 0 {
-        return Err(Error::Invalid);
-    }
-    let aspect = pdf
-        .pages()
-        .iter()
-        .take(MAX_PAGES)
-        .map(|page| {
-            let (w, h) = page.render_dimensions();
-            let ratio = h / w;
-            (w.is_finite() && h.is_finite() && w >= 1.0 && h >= 1.0 && ratio.is_finite())
-                .then_some(ratio)
-        })
-        .collect();
-    Ok(Pages { total, aspect })
+fn page_aspect(w: f32, h: f32) -> Option<f32> {
+    let ratio = h / w;
+    (w.is_finite() && h.is_finite() && w >= 1.0 && h >= 1.0 && ratio.is_finite()).then_some(ratio)
 }
 
 fn bucket(width: f32, scale: f32, limit: usize) -> usize {
@@ -694,7 +651,7 @@ mod tests {
 
     #[test]
     fn renders_first_page_and_caps_the_page_list() {
-        let single = Pdf::new(sample_pdf(1)).unwrap();
+        let single = renderer::load(sample_pdf(1)).unwrap();
         assert_eq!(pages(&single).unwrap().total, 1);
         let thumbnail = render_page(&single, 0, THUMB_SIDE, THUMB_SIDE).unwrap();
         assert!(thumbnail.height() <= THUMB_SIDE);
@@ -706,7 +663,7 @@ mod tests {
                 .any(|pixel| *pixel != egui::Color32::WHITE)
         );
 
-        let multi = Pdf::new(sample_pdf(61)).unwrap();
+        let multi = renderer::load(sample_pdf(61)).unwrap();
         let info = pages(&multi).unwrap();
         assert_eq!(info.total, 61);
         assert_eq!(info.aspect.len(), 60);
@@ -745,7 +702,6 @@ mod tests {
             objects.into_iter().map(str::to_owned).collect(),
             "/Encrypt 4 0 R /ID [<0123456789abcdeffedcba9876543210> <0123456789abcdeffedcba9876543210>]",
         );
-        assert!(Pdf::new_with_password(pdf.clone(), "preview-test").is_ok());
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), pdf).unwrap();
         assert!(matches!(open_pdf(file.path()), Err(Error::Protected)));

@@ -394,7 +394,8 @@ the chat pane and scroll through its pages. Use **Back** or Escape to return
 to your messages. Double-click a downloaded PDF or use **Open file** to open
 it in your system viewer. The preview handles PDFs up to 40 MiB and shows the
 first 60 pages. **Open file** and **Save as…** are available for downloaded PDFs
-even when the preview cannot display them.
+even when the preview cannot display them. On Windows the preview uses the
+PDF renderer built into the operating system.
 
 Incoming attachments up to 64 MiB download when they enter view if automatic
 downloads are on, or on click. Visible stickers download automatically even
