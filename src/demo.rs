@@ -1522,6 +1522,37 @@ fn archived_unread_sample(app: &mut App, count: u32) {
 
 /// The first chat with only its last two messages: a conversation shorter
 /// than the view, which sits at its bottom.
+fn pdf_sample(app: &mut App, open: bool) {
+    let chat = SAMPLES[0].id;
+    let path = app.dirs.media_cache_dir().join("demo-engine.pdf");
+    let pdf = crate::ui::pdf_preview::sample_pdf(61);
+    if std::fs::write(&path, &pdf).is_err() {
+        return;
+    }
+    let conversation = app.conversations.get_mut(chat).unwrap();
+    let Some(mut row) = conversation.message("ada-doc").cloned() else {
+        return;
+    };
+    row.timestamp = crate::util::now();
+    if let Content::Document { media, pages, .. } = &mut row.content {
+        media.path = Some(path);
+        media.size = pdf.len() as u64;
+        *pages = Some(61);
+    }
+    conversation.messages = vec![row];
+    conversation.complete = true;
+    app.open_chat = Some(chat.into());
+    app.typing.clear();
+    app.scroll_to_bottom = true;
+    if open {
+        app.actions.push(crate::model::Action::PreviewPdf {
+            chat: chat.into(),
+            message: "ada-doc".into(),
+            double_click: false,
+        });
+    }
+}
+
 fn short_chat_sample(app: &mut App) {
     let id = SAMPLES[0].id;
     let conversation = app.conversations.get_mut(id).unwrap();
@@ -2478,6 +2509,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             }
             "phone-menu" => phone_menu_sample(app),
             "short-chat" => short_chat_sample(app),
+            "pdf-card" | "pdf-preview" => pdf_sample(app, part == "pdf-preview"),
             "chat-menu" => app.open_chat_menu = Some(app.chats[0].id.clone()),
             "archive-failed" => {
                 let (backend, events) = crate::backend::Backend::detached();
@@ -16226,6 +16258,191 @@ mod tests {
         );
         assert!(app.image_preview.is_none());
         assert_eq!(app.composer, "unsent draft");
+    }
+
+    #[test]
+    fn pdf_attachment_opens_scrolls_resizes_and_returns_to_the_chat() {
+        use std::time::{Duration, Instant};
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("pdf-card"));
+        let chat = app.open_chat.clone().unwrap();
+        let path = app
+            .media_of(&chat, "ada-doc")
+            .unwrap()
+            .path
+            .clone()
+            .unwrap();
+
+        let wait = |app: &mut App, ready: &dyn Fn(&App) -> bool| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while !ready(app) {
+                assert!(Instant::now() < until, "PDF preview did not finish");
+                frame_with(app, &ctx, Vec::new());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait(&mut app, &|_| {
+            crate::ui::pdf_preview::has_thumbnail(&ctx, &path)
+        });
+        let card = ctx
+            .data(|data| {
+                data.get_temp::<egui::Rect>(
+                    crate::ui::conversation::bubble_id(&chat, "ada-doc").with("card"),
+                )
+            })
+            .unwrap();
+        press_at(&mut app, &ctx, card.center());
+        let first_width = |app: &App| {
+            app.pdf_preview
+                .as_ref()?
+                .rendered_pages()
+                .into_iter()
+                .find_map(|(index, width)| (index == 0).then_some(width))
+        };
+        wait(&mut app, &|app| first_width(app).is_some());
+        let width = first_width(&app).unwrap();
+        let nodes = accessible_nodes(&mut app, &ctx, Vec::new());
+        for label in [
+            "Open file",
+            "Save as…",
+            "Showing 60 of 61 pages. Open the file to read the rest.",
+        ] {
+            assert!(
+                nodes.iter().any(|(name, _, _)| name == label),
+                "{label} missing"
+            );
+        }
+
+        press_labelled(&mut app, &ctx, "Save as…", egui::accesskit::Role::Button);
+        assert!(app.backend.take_demo_commands().into_iter().any(|command| {
+            matches!(command, crate::backend::Command::SaveAttachmentAs { source, .. } if source == path)
+        }));
+
+        let until = Instant::now() + Duration::from_secs(10);
+        while !app
+            .pdf_preview
+            .as_ref()
+            .unwrap()
+            .rendered_pages()
+            .iter()
+            .any(|&(index, resized)| index == 0 && resized != width)
+        {
+            assert!(
+                Instant::now() < until,
+                "PDF did not render at the new width"
+            );
+            accessible_nodes_in(
+                &mut app,
+                &ctx,
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(950.0, 780.0)),
+                Vec::new(),
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let pointer = egui::pos2(850.0, 480.0);
+        frame_with(&mut app, &ctx, vec![egui::Event::PointerMoved(pointer)]);
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -1700.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            }],
+        );
+        wait(&mut app, &|app| {
+            app.pdf_preview
+                .as_ref()
+                .unwrap()
+                .rendered_pages()
+                .iter()
+                .any(|&(index, _)| index > 0)
+        });
+        frame_with(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        assert!(app.pdf_preview.is_none());
+    }
+
+    #[test]
+    fn invalid_pdf_keeps_its_file_actions() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("pdf-preview"));
+        let chat = app.open_chat.clone().unwrap();
+        let path = app
+            .media_of(&chat, "ada-doc")
+            .unwrap()
+            .path
+            .as_ref()
+            .unwrap();
+        std::fs::write(path, b"invalid PDF").unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let nodes = accessible_nodes(&mut app, &ctx, Vec::new());
+            if nodes
+                .iter()
+                .any(|(name, _, _)| name == "This PDF is damaged or invalid.")
+            {
+                for label in ["Back", "Open file", "Save as…"] {
+                    assert!(
+                        nodes.iter().any(|(name, _, _)| name == label),
+                        "{label} missing"
+                    );
+                }
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "invalid PDF did not report an error"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn uncached_pdf_click_uses_the_attachment_download_command() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("pdf-card"));
+        let chat = app.open_chat.clone().unwrap();
+        app.conversations
+            .get_mut(&chat)
+            .unwrap()
+            .message_mut("ada-doc")
+            .unwrap()
+            .content
+            .media_mut()
+            .unwrap()
+            .path = None;
+        render(&mut app, &ctx);
+        let card = ctx
+            .data(|data| {
+                data.get_temp::<egui::Rect>(
+                    crate::ui::conversation::bubble_id(&chat, "ada-doc").with("card"),
+                )
+            })
+            .unwrap();
+        press_at(&mut app, &ctx, card.center());
+        for _ in 0..25 {
+            frame_with(&mut app, &ctx, Vec::new());
+        }
+        assert!(app.pdf_preview.is_some());
+        assert!(app.backend.take_demo_commands().into_iter().any(|command| {
+            matches!(command, crate::backend::Command::Download { chat: parent, message, manual: true, card: None }
+                if parent == chat && message == "ada-doc")
+        }));
     }
 
     /// A document's long name takes a second line before it is cut, so

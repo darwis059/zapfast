@@ -27,6 +27,7 @@ pub mod message_info;
 pub mod new_group;
 pub(crate) mod overlay;
 pub mod pane;
+pub(crate) mod pdf_preview;
 pub mod picker;
 pub mod polls;
 pub mod rail;
@@ -72,6 +73,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         && app.reaction_target.is_none()
         && app.recording.is_none()
         && app.image_preview.is_none()
+        && app.pdf_preview.is_none()
         && app.picture_edit.is_none()
         && app.camera.is_none()
         && app.sticker_view.is_none()

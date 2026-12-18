@@ -3248,6 +3248,12 @@ pub enum Action {
     ZoomImageOut,
     FitImage,
     CloseImagePreview,
+    PreviewPdf {
+        chat: ChatId,
+        message: String,
+        double_click: bool,
+    },
+    ClosePdfPreview,
     /// Shows a downloaded sticker large, with a favorite toggle.
     PreviewSticker(PathBuf),
     CloseStickerPreview,
