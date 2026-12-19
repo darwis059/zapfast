@@ -19,6 +19,7 @@ name = "zapfast"
 path = "src/main.rs"
 
 [dependencies]
+lopdf = { version = "0.48", default-features = false }
 anyhow = "1"
 # Hashes saved stickers by content. Already included through wacore.
 sha2 = "0.11"

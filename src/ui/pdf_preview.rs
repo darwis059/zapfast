@@ -20,6 +20,10 @@ mod renderer;
 #[path = "pdf_preview/winrt.rs"]
 mod renderer;
 
+#[path = "pdf_preview/search.rs"]
+mod search;
+
+use crate::theme::{self, Icon, Palette};
 use renderer::{Pdf, pages};
 
 pub(crate) const MAX_BYTES: u64 = 40 * 1024 * 1024;
@@ -61,6 +65,10 @@ impl Error {
 }
 
 fn open_pdf(path: &Path) -> Result<Pdf, Error> {
+    renderer::load(read_pdf(path)?)
+}
+
+fn read_pdf(path: &Path) -> Result<Vec<u8>, Error> {
     let file = File::open(path).map_err(|_| Error::Read)?;
     if file.metadata().map_err(|_| Error::Read)?.len() > MAX_BYTES {
         return Err(Error::TooLarge);
@@ -75,7 +83,7 @@ fn open_pdf(path: &Path) -> Result<Pdf, Error> {
     if !bytes.windows(5).take(1024).any(|header| header == b"%PDF-") {
         return Err(Error::Invalid);
     }
-    renderer::load(bytes)
+    Ok(bytes)
 }
 
 fn protect<T>(failure: Error, work: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
@@ -136,6 +144,7 @@ struct Session {
     cancelled: Arc<AtomicBool>,
     pages: Option<Result<Pages, Error>>,
     pending: bool,
+    find: search::Find,
     // Keys are scoped to this session's document. Keep recent widths for a
     // resize back and bound GPU memory even when the document is long.
     cache: VecDeque<(PageKey, Result<TextureHandle, Error>)>,
@@ -202,6 +211,7 @@ impl Session {
             cancelled,
             pages: None,
             pending: false,
+            find: search::Find::default(),
             cache: VecDeque::new(),
             bytes: 0,
         })
@@ -343,6 +353,7 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui) {
     );
     let media = media.clone();
     let locale = app.locale;
+    let palette = &app.palette;
     let text = |label| gettext(locale, label);
     let preview = app.pdf_preview.as_mut().expect("shown above");
     let scroll_id = preview.scroll_id;
@@ -352,24 +363,27 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui) {
         .show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             ui.horizontal_wrapped(|ui| {
-                if ui.button(text("Back")).clicked() {
+                let toolbar = |ui: &mut Ui, icon, label| {
+                    theme::soft_button(ui, palette, Some(icon), &text(label), false)
+                };
+                if toolbar(ui, Icon::ArrowLeft, "Back").clicked() {
                     app.actions.push(Action::ClosePdfPreview);
                 }
                 if let Some(path) = &media.path {
-                    if ui.button(text("Open file")).clicked() {
+                    if toolbar(ui, Icon::ExternalLink, "Open file").clicked() {
                         app.actions.push(Action::OpenFile(path.clone()));
                     }
-                    if ui.button(text("Save as…")).clicked() {
+                    if toolbar(ui, Icon::Download, "Save as…").clicked() {
                         app.actions.push(Action::SaveAttachmentAs {
                             path: path.clone(),
                             name: name.clone(),
                         });
                     }
                 } else if ui
-                    .add_enabled(
-                        !matches!(media.state, MediaState::Downloading),
-                        egui::Button::new(text("Download")),
-                    )
+                    .add_enabled_ui(!matches!(media.state, MediaState::Downloading), |ui| {
+                        toolbar(ui, Icon::Download, "Download")
+                    })
+                    .inner
                     .clicked()
                 {
                     app.actions.push(Action::Download {
@@ -378,6 +392,27 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui) {
                         chat,
                         message,
                     });
+                }
+                let find = preview
+                    .session
+                    .as_mut()
+                    .and_then(|result| result.as_mut().ok())
+                    .filter(|session| {
+                        media.size <= MAX_BYTES
+                            && media.path.as_ref() == Some(&session.path)
+                            && matches!(session.pages, Some(Ok(_)))
+                    })
+                    .map(|session| &mut session.find);
+                let active = find.as_ref().is_some_and(|find| find.visible);
+                if ui
+                    .add_enabled_ui(find.is_some(), |ui| {
+                        theme::soft_button(ui, palette, Some(Icon::Search), &text("Find"), active)
+                    })
+                    .inner
+                    .clicked()
+                    && let Some(find) = find
+                {
+                    find.toggle();
                 }
             });
             ui.add(egui::Label::new(&name).truncate())
@@ -395,7 +430,7 @@ pub(crate) fn show(app: &mut App, ui: &mut Ui) {
                     }
                     match preview.session.as_mut().expect("started above") {
                         Ok(session) => {
-                            draw_pages(ui, session, scroll_id, locale);
+                            draw_pages(ui, session, scroll_id, locale, palette);
                             None
                         }
                         Err(error) => Some(text(error.label()).into_owned()),
@@ -419,9 +454,14 @@ fn draw_pages(
     session: &mut Session,
     scroll_id: egui::Id,
     locale: crate::i18n::Locale,
+    palette: &Palette,
 ) {
     use crate::i18n::gettext;
+    let had_pages = session.pages.is_some();
     session.poll(ui.ctx());
+    if !had_pages && session.pages.is_some() {
+        ui.ctx().request_repaint();
+    }
     let (total, aspect) = match &session.pages {
         Some(Ok(pages)) => (pages.total, pages.aspect.clone()),
         Some(Err(error)) => {
@@ -446,6 +486,15 @@ fn draw_pages(
             .replace("{total}", &total.to_string()),
         );
     }
+    session.find.show(
+        ui,
+        palette,
+        locale,
+        &session.path,
+        aspect.len(),
+        &session.cancelled,
+    );
+    let jump = session.find.take_jump();
     egui::ScrollArea::vertical()
         .id_salt(scroll_id)
         .auto_shrink([false, false])
@@ -459,6 +508,10 @@ fn draw_pages(
                 let height = width * ratio.unwrap_or(297.0 / 210.0);
                 let (rect, _) =
                     ui.allocate_exact_size(vec2(width, height.max(1.0)), egui::Sense::hover());
+                if jump == Some(index) {
+                    let top = egui::Rect::from_min_size(rect.min, vec2(width, 1.0));
+                    ui.scroll_to_rect(top, Some(egui::Align::Min));
+                }
                 if !ui.is_rect_visible(rect) {
                     continue;
                 }
@@ -486,6 +539,7 @@ fn draw_pages(
                         ui.visuals().text_color(),
                     );
                 }
+                session.find.mark_page(ui, rect, index);
             }
         });
 }
